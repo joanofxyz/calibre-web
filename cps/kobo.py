@@ -1060,6 +1060,79 @@ def make_calibre_web_auth_response():
     )
 
 
+def make_calibre_web_oauth_response():
+    # Dummy OAuth token response, so the device can obtain the Bearer token it
+    # uses for the reading services (annotations) channel from us instead of
+    # oauth.kobo.com. Without this, devices whose store proxying is disabled
+    # surface the failed upstream token request as a sync error.
+    content = request.get_json(silent=True) or {}
+    AccessToken = base64.b64encode(os.urandom(24)).decode('utf-8')
+    RefreshToken = base64.b64encode(os.urandom(24)).decode('utf-8')
+    return make_response(
+        jsonify(
+            {
+                "access_token": AccessToken,
+                "refresh_token": RefreshToken,
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "scope": content.get("scope", ""),
+                "AccessToken": AccessToken,
+                "RefreshToken": RefreshToken,
+                "TokenType": "Bearer",
+            }
+        )
+    )
+
+
+def get_kobo_oauth_base_url():
+    # The url the device prefixes its OAuth requests with: <server>/kobo/<token>/oauth.
+    # The catch-all route below also answers requests that append a second
+    # "/oauth" segment, so the base works no matter how the device joins them.
+    return (url_for("kobo.HandleOauthRequest", auth_token=get_auth_token())
+            .rsplit("/oauth", 1)[0] + "/oauth")
+
+
+@csrf.exempt
+@kobo.route("/oauth/token", methods=["GET", "POST"])
+@kobo.route("/oauth/authorize", methods=["GET", "POST"])
+@kobo.route("/oauth/refresh", methods=["GET", "POST"])
+@kobo.route("/oauth/<path:subpath>", methods=["GET", "POST"])
+@requires_kobo_auth
+def HandleOauthRequest(subpath=None):
+    log.debug("Kobo OAuth request: %s", request.path)
+    return make_calibre_web_oauth_response()
+
+
+@csrf.exempt
+@kobo.route("/oauth/.well-known/openid-configuration", methods=["GET", "POST"])
+@requires_kobo_auth
+def HandleOidcDiscovery():
+    if not current_app.wsgi_app.is_proxied:
+        host = request.host
+        if ':' in host and not host.endswith(']'):
+            host = "".join(host.split(':')[:-1])
+        base_url = "{url_scheme}://{url_base}:{url_port}".format(
+            url_scheme=request.scheme,
+            url_base=host,
+            url_port=config.config_external_port
+        ) + get_kobo_oauth_base_url()
+    else:
+        base_url = url_for("web.index", _external=True).strip("/") + get_kobo_oauth_base_url()
+    return make_response(
+        jsonify(
+            {
+                "issuer": base_url,
+                "authorization_endpoint": base_url + "/authorize",
+                "token_endpoint": base_url + "/token",
+                "userinfo_endpoint": base_url + "/userinfo",
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "id_token_signing_alg_values_supported": ["RS256"],
+            }
+        )
+    )
+
+
 @csrf.exempt
 @kobo.route("/v1/auth/refresh", methods=["POST"])
 @kobo.route("/v1/auth/device", methods=["POST"])
@@ -1121,6 +1194,9 @@ def HandleInitRequest():
                                                                isGreyscale='false'))
         kobo_resources["library_sync"] = calibre_web_url + url_for("kobo.HandleSyncRequest",
                                                                     auth_token=kobo_auth.get_auth_token())
+        # Route the device's annotations (reading services) channel to us
+        kobo_resources["reading_services_host"] = calibre_web_url
+        kobo_resources["oauth_host"] = calibre_web_url + get_kobo_oauth_base_url()
     else:
         kobo_resources["image_host"] = url_for("web.index", _external=True).strip("/")
         kobo_resources["image_url_quality_template"] = unquote(url_for("kobo.HandleCoverImageRequest",
@@ -1141,6 +1217,10 @@ def HandleInitRequest():
         kobo_resources["library_sync"] = url_for("kobo.HandleSyncRequest",
                                                   auth_token=kobo_auth.get_auth_token(),
                                                   _external=True)
+        # Route the device's annotations (reading services) channel to us
+        kobo_resources["reading_services_host"] = url_for("web.index", _external=True).strip("/")
+        kobo_resources["oauth_host"] = (kobo_resources["reading_services_host"]
+                                        + get_kobo_oauth_base_url())
 
     response = make_response(jsonify({"Resources": kobo_resources}))
     response.headers["x-kobo-apitoken"] = "e30="

@@ -400,6 +400,38 @@ class Metadata_Dirtied(Base):
         self.book = book
 
 
+# Mirrors Calibre's own annotations table, where e.g. the Kobo reading
+# services sync stores bookmarks/highlights (see cps/readingservices.py)
+class Annotations(Base):
+    __tablename__ = 'annotations'
+    __table_args__ = {'schema': 'calibre'}
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    book = Column(Integer, nullable=False)
+    format = Column(String(collation='NOCASE'), nullable=False)
+    user_type = Column(String, nullable=False)
+    user = Column(String, nullable=False)
+    timestamp = Column(Float, nullable=False)
+    annot_id = Column(String, nullable=False)
+    annot_type = Column(String, nullable=False)
+    annot_data = Column(String, nullable=False)
+    searchable_text = Column(String, nullable=False, default="")
+
+
+# Signals to Calibre that a book's annotations changed outside of Calibre,
+# so it re-indexes the annotations full text search on next open
+class Annotations_Dirtied(Base):
+    __tablename__ = 'annotations_dirtied'
+    __table_args__ = {'schema': 'calibre'}
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    book = Column(Integer, nullable=False, unique=True)
+
+    def __init__(self, book):
+        super().__init__()
+        self.book = book
+
+
 class Books(Base):
     __tablename__ = 'books'
 
